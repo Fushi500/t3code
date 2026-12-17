@@ -1,3 +1,4 @@
+import { readSideThreads, threadLaunchGuidance } from "./sideThreads.ts";
 import { assert, describe, it } from "@effect/vitest";
 
 import {
@@ -124,5 +125,41 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+  });
+});
+
+describe("standing side thread request", () => {
+  const valid = {
+    autonomousSideThreads: true,
+    maxConcurrentThreads: 8,
+    reuseExistingThreads: true,
+  };
+
+  it("keeps the explicit request rule on missing, disabled or invalid input", () => {
+    for (const raw of [
+      undefined,
+      "{",
+      "{}",
+      JSON.stringify({ ...valid, autonomousSideThreads: false }),
+      ...[0, 1.5, 65, "8"].map((maxConcurrentThreads) =>
+        JSON.stringify({ ...valid, maxConcurrentThreads }),
+      ),
+    ]) {
+      assert.isUndefined(readSideThreads(raw));
+      assert.include(threadLaunchGuidance(readSideThreads(raw)), "only when the user asks");
+    }
+  });
+
+  it("asks the lead to reuse peers and labels only autonomous launches", () => {
+    const policy = readSideThreads(JSON.stringify(valid));
+    assert.deepEqual(policy, valid);
+    const text = threadLaunchGuidance(policy);
+    assert.include(text, "sideThread:true");
+    assert.include(text, "reuse a suitable one");
+    assert.include(text, "At most 8");
+    assert.notInclude(
+      threadLaunchGuidance({ ...valid, autonomousSideThreads: true, reuseExistingThreads: false }),
+      "reuse a suitable one",
+    );
   });
 });

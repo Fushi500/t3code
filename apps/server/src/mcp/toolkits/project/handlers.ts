@@ -57,6 +57,8 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import { sideThreads } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { SIDE_THREAD_PREFIX, withSideThreadSlot } from "../../sideThreads.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
   loadCaller,
@@ -206,12 +208,13 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
 const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
   namespace: string,
   key: string,
+  sideThread: boolean,
 ) {
   const crypto = yield* Digest.Digest;
   // oxlint-disable-next-line effecttsgo/global-json-in-effect -- a JSON pair keeps the caller apart from the key.
   const bytes = new TextEncoder().encode(JSON.stringify([namespace, key]));
   const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
-  return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
+  return CommandId.make(`${sideThread ? SIDE_THREAD_PREFIX : "mcp:launch:"}${Hex.encode(digest)}`);
 });
 
 const access = Effect.gen(function* () {
@@ -338,13 +341,32 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
+      const autonomous = input.sideThread === true;
+      if (
+        autonomous &&
+        (!sideThreads ||
+          !caller ||
+          caller.id.startsWith(SIDE_THREAD_PREFIX) ||
+          caller.lineage.parentThreadId !== null ||
+          caller.delegatedFrom !== undefined ||
+          input.scratch ||
+          (input.projectId !== undefined && input.projectId !== caller.projectId) ||
+          !input.message?.trim() ||
+          !input.clientRequestId)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Autonomous side threads require host opt-in, a local lead in the same project, a clientRequestId and a message.",
+        });
+      }
       // A retry with the same key replays the first launch: the ids derive
       // from the caller and the key, and the launch service replays a
       // command it already accepted.
       const commandId =
         input.clientRequestId === undefined
           ? yield* newCommandId()
-          : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+          : yield* launchCommandId(scope.requestNamespace, input.clientRequestId, autonomous);
       const threadId = ThreadId.make(commandId);
       const messageId = MessageId.make(commandId);
       const attachments = input.attachments ?? [];
@@ -686,6 +708,7 @@ const launchesThread = McpToolAccess.startsThreads(
           }
           return unavailable();
         }),
+        replaying ? (effect) => effect : withSideThreadSlot(context.threads, threadId),
       );
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);

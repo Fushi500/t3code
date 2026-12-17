@@ -122,6 +122,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { withSideThreadSlot } from "./sideThreads.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -4197,6 +4198,7 @@ const make = Effect.gen(function* () {
                     `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                   ),
           ),
+          withSideThreadSlot(threadManagement, target.thread.id),
         );
       return {
         threadId: input.threadId,

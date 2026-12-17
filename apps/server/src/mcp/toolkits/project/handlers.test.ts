@@ -1,4 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
+import { withSideThreadSlot } from "../../sideThreads.ts";
+import { sideThreads } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -1039,4 +1041,77 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
       expect(result.at(-1)?.result).toMatchObject({ id: projectId, autoPull: true });
     }),
   ),
+);
+
+it.effect("only the opted-in lead can start an autonomous specialist in its own project", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const caller = {
+        ...liveThreadShell(ThreadId.make("thread:lead")),
+        projectId: ProjectId.make("project:client-target"),
+      };
+      const start = {
+        title: "Dataset",
+        message: "Review the split",
+        sideThread: true,
+        clientRequestId: "dataset-1",
+      };
+      const { call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        callerThread: caller,
+      });
+      yield* call("t3_thread_launch", { ...start, scratch: true });
+      yield* call("t3_thread_launch", { ...start, projectId: ProjectId.make("project:other") });
+      yield* call("t3_thread_launch", { ...start, message: "" });
+      const child = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+        callerThread: { ...caller, id: ThreadId.make("mcp:side:nested") },
+      });
+      yield* child.call("t3_thread_launch", start);
+      expect(launched).toHaveLength(0);
+      yield* call("t3_thread_launch", start);
+      if (!sideThreads) {
+        expect(launched).toHaveLength(0);
+        return;
+      }
+      expect(launched[0]?.threadId).toMatch(/^mcp:side:[0-9a-f]{64}$/);
+      yield* call("t3_thread_launch", start);
+      expect(launched[1]?.threadId).toBe(launched[0]?.threadId);
+    }),
+  ),
+);
+
+it.effect("parallel launches and wakes share a limit and messages to active peers still pass", () =>
+  Effect.gen(function* () {
+    const active = new Set<ThreadId>();
+    const threads = {
+      listActiveShellIndex: () =>
+        Effect.sync(() =>
+          [...active].map((id) => ({
+            ...liveThreadShell(id),
+            mayBeLive: true,
+            hasRemoteTasks: false,
+            pinOrderKey: null,
+            snoozedUntil: null,
+          })),
+        ),
+    };
+    const enter = (id: ThreadId) =>
+      Effect.gen(function* () {
+        yield* Effect.yieldNow;
+        active.add(id);
+      }).pipe(withSideThreadSlot(threads, id, 1), Effect.result);
+    const a = ThreadId.make("mcp:side:first"),
+      b = ThreadId.make("mcp:side:second");
+    yield* enter(ThreadId.make("mcp:launch:manual"));
+    yield* Effect.all([enter(a), enter(b)], { concurrency: "unbounded" });
+    expect(active.size).toBe(2);
+    const winner = active.has(a) ? a : b;
+    expect((yield* enter(winner))._tag).toBe("Success");
+    active.delete(winner);
+    expect((yield* enter(winner === a ? b : a))._tag).toBe("Success");
+  }),
 );

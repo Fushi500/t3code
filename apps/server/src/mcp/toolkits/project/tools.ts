@@ -195,6 +195,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
         description: "As in `t3_thread_send`. Needs `message`.",
       }),
     ),
+    sideThread: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "For an autonomous specialist under the host's standing request only. Requires clientRequestId and message. Same project only.",
+      }),
+    ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
