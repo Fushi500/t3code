@@ -240,6 +240,10 @@ function vcsRefPageAtom(targetKey: string, cursor: number | undefined) {
   });
 }
 
+export function initialBranchRefsAtom(environmentId: EnvironmentId, cwd: string) {
+  return vcsRefPageAtom(JSON.stringify([environmentId, cwd, ""]), undefined);
+}
+
 const EMPTY_VCS_REF_PAGES_ATOM = Atom.make<
   ReadonlyArray<Atom.Type<ReturnType<typeof vcsRefPageAtom>>>
 >([]).pipe(Atom.withLabel("web:vcs-ref-pages:empty"));

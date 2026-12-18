@@ -16,6 +16,8 @@ import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-check
 import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import { COMPACT_COMMAND_PATTERN } from "@t3tools/client-runtime/state/context-window";
 import * as Option from "effect/Option";
+import type { AsyncResult, Atom } from "effect/reactivity";
+import { resolveDefaultWorktreeBaseBranch } from "./BranchToolbar.logic";
 import type { SetStateAction } from "react";
 import {
   applyClaudePromptEffortPrefix,
@@ -56,11 +58,13 @@ import {
   type ThreadLinkedPullRequest,
   type RunId,
   type WorktreeSetupSnapshot,
+  type VcsListRefsResult,
 } from "@t3tools/contracts";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import * as DateTime from "effect/DateTime";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
+  executeAtomQuery,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
@@ -1515,6 +1519,16 @@ export function deriveTimelineWorking(input: {
     input.isCompacting ||
     input.runlessWorkStartedAt !== null
   );
+}
+
+/** The picker may not have written the default yet. A cancelled send must not report a missing base. */
+export async function waitForWorktreeBaseBranch(
+  atom: Atom.Atom<AsyncResult.AsyncResult<VcsListRefsResult, unknown>>,
+  signal: AbortSignal,
+) {
+  const result = await executeAtomQuery(appAtomRegistry, atom, { signal, reportFailure: false });
+  if (signal.aborted) return undefined;
+  return result._tag === "Success" ? resolveDefaultWorktreeBaseBranch(result.value.refs) : null;
 }
 
 /** How a composer send dispatches: where it runs and whether it waits behind other work. */

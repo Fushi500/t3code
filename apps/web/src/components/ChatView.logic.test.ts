@@ -15,6 +15,7 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import {
   planComposerTurn,
+  waitForWorktreeBaseBranch,
   deriveAvailableRevertTurnCounts,
   hasThreadStartCheckpoint,
   snapshotComposerSend,
@@ -43,7 +44,9 @@ import {
   ProviderThreadId,
   ThreadId,
   RunId,
+  type VcsListRefsResult,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -678,6 +681,49 @@ describe("planComposerTurn", () => {
       baseBranchForWorktree: "main",
       shouldQueueBehindActiveRun: false,
     });
+  });
+
+  const pendingRefs = () =>
+    Atom.make<AsyncResult.AsyncResult<VcsListRefsResult, string>>(AsyncResult.initial(true));
+  const refsPage = {
+    refs: [
+      { name: "topic", current: true, isDefault: false, worktreePath: "/repo" },
+      { name: "main", current: false, isDefault: true, worktreePath: null },
+    ],
+    isRepo: true,
+    hasPrimaryRemote: true,
+    nextCursor: null,
+    totalCount: 2,
+  };
+
+  it("uses the listed default when Send beats the worktree picker", async () => {
+    const refs = pendingRefs();
+    const waiting = waitForWorktreeBaseBranch(refs, new AbortController().signal);
+    appAtomRegistry.set(refs, AsyncResult.success(refsPage));
+    expect(await waiting).toBe("main");
+  });
+
+  it("leaves the base missing when the initial ref list is empty or fails", async () => {
+    for (const result of [
+      AsyncResult.success({ ...refsPage, refs: [], totalCount: 0 }),
+      AsyncResult.failure<VcsListRefsResult, string>(Cause.fail("offline")),
+    ]) {
+      const refs = pendingRefs();
+      const waiting = waitForWorktreeBaseBranch(refs, new AbortController().signal);
+      appAtomRegistry.set(refs, result);
+      expect(await waiting).toBeNull();
+    }
+  });
+
+  it("cancels the old send on a thread switch even when a new send awaits the same refs", async () => {
+    const refs = pendingRefs();
+    const previous = new AbortController();
+    const abandoned = waitForWorktreeBaseBranch(refs, previous.signal);
+    previous.abort();
+    expect(await abandoned).toBeUndefined();
+    const next = waitForWorktreeBaseBranch(refs, new AbortController().signal);
+    appAtomRegistry.set(refs, AsyncResult.success(refsPage));
+    expect(await next).toBe("main");
   });
 
   it("refuses a new worktree without a base branch", () => {

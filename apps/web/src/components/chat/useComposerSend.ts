@@ -15,6 +15,7 @@ import {
   formatOutgoingPrompt,
   optimisticMessageAttachments,
   planComposerTurn,
+  waitForWorktreeBaseBranch,
   deriveComposerSendTitle,
   snapshotComposerSend,
   withMessageContext,
@@ -109,6 +110,7 @@ import {
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { startComposerTurn, threadEnvironment } from "../../state/threads";
+import { initialBranchRefsAtom } from "../../state/queries";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
@@ -444,6 +446,26 @@ export function useComposerSend(input: ComposerSendInput) {
     setThreadError,
   });
   const { sendInFlight: sendInFlightRef } = draftSendState(routeThreadKey);
+  const worktreeBase = useRef<{
+    routeThreadKey: string;
+    signal: AbortSignal;
+    refs: ReturnType<typeof initialBranchRefsAtom>;
+  } | null>(null);
+  const projectCwd = activeThread?.worktreePath === null ? activeProject?.workspaceRoot : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stop waiting for the old checkout when the composer changes workspace or closes
+  useLayoutEffect(() => {
+    if (sendEnvMode !== "worktree" || !projectCwd || activeEnvironmentUnavailable) return;
+    const controller = new AbortController();
+    worktreeBase.current = {
+      routeThreadKey,
+      signal: controller.signal,
+      refs: initialBranchRefsAtom(environmentId, projectCwd),
+    };
+    return () => {
+      controller.abort();
+      worktreeBase.current = null;
+    };
+  }, [routeThreadKey, environmentId, projectCwd, sendEnvMode, activeEnvironmentUnavailable]);
   const composerSendGenerationRef = useRef(0);
   const environmentUnavailableSendToastSlotRef = useRef(0);
   // A send awaits uploads before it declines, so it reads the approvals pending by then.
@@ -1091,7 +1113,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const plainProjectBaseBranch = readWorktreeBaseBranch(activeProject);
     const {
       missingWorktreeBaseBranch,
-      baseBranchForWorktree,
+      baseBranchForWorktree: plannedBaseBranch,
       compactBeforeSend,
       turnDispatchMode,
       shouldQueueBehindActiveRun,
@@ -1112,13 +1134,33 @@ export function useComposerSend(input: ComposerSendInput) {
       dispatchMode,
       freshContext: freshArm !== undefined,
     });
+    let branchForSend = activeThreadBranch;
     if (missingWorktreeBaseBranch) {
-      setThreadError(
-        threadIdForSend,
-        m(msg("Select a base branch before sending in New worktree mode.")),
+      if (sendInFlightRef.current) return;
+      const pending = worktreeBase.current;
+      if (pending?.routeThreadKey !== routeThreadKey) {
+        setThreadError(
+          threadIdForSend,
+          m(msg("Select a base branch before sending in New worktree mode.")),
+        );
+        return;
+      }
+      const { result, draftReady, sameRoute } = await waitBeforeSend(
+        waitForWorktreeBaseBranch(pending.refs, pending.signal),
       );
-      return;
+      if (!sameRoute || !draftReady || result === undefined || pending.signal.aborted) return;
+      const draft = draftId ? useComposerDraftStore.getState().getDraftSession(draftId) : null;
+      if (draftId && (!draft || draft.promotedTo || draft.projectId !== activeProject.id)) return;
+      branchForSend = draft?.branch ?? result;
+      if (!branchForSend) {
+        setThreadError(
+          threadIdForSend,
+          m(msg("Select a base branch before sending in New worktree mode.")),
+        );
+        return;
+      }
     }
+    const baseBranchForWorktree = missingWorktreeBaseBranch ? branchForSend : plannedBaseBranch;
     const prepareWorktree = baseBranchForWorktree !== null;
     // A project may set its worktrees up with its own commands, which run only once a person
     // has approved their text. Asking takes as long as the user does, so the draft is compared
@@ -1645,7 +1687,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       modelSelection: threadCreateModelSelection,
                       runtimeMode,
                       interactionMode: DEFAULT_INTERACTION_MODE,
-                      branch: activeThreadBranch,
+                      branch: branchForSend,
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
                       ...(sendGroup ? { group: sendGroup } : {}),
@@ -1721,7 +1763,7 @@ export function useComposerSend(input: ComposerSendInput) {
               scopeProjectRef(activeProject.environmentId, activeProject.id),
               resolveBackgroundDraftWorkspaceOptions({
                 envMode: sendEnvMode,
-                branch: activeThreadBranch,
+                branch: branchForSend,
                 startFromOrigin,
               }),
             ),
@@ -1982,14 +2024,14 @@ export function useComposerSend(input: ComposerSendInput) {
   };
 
   const onSendLatest = useStableCallback(onSend);
-  const reportDraftChangedBeforeSend = () => {
+  function reportDraftChangedBeforeSend() {
     if (currentRouteThreadKeyRef.current !== routeThreadKey || !activeThread) return;
     setThreadError(
       activeThread.id,
       m(msg("Draft changed while preparing this message. Review it and send again.")),
     );
-  };
-  const waitBeforeSend = async <T>(pending: Promise<T>) => {
+  }
+  async function waitBeforeSend<T>(pending: Promise<T>) {
     const finishWatching = watchComposerSendEdits(composerDraftTarget);
     const fanoutSelectionsAtom = draftFanoutSelectionsAtom(routeThreadKey);
     const fanoutSelections = appAtomRegistry.get(fanoutSelectionsAtom);
@@ -2011,7 +2053,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const sameRoute = currentRouteThreadKeyRef.current === routeThreadKey;
     if (draftStatus === "edited") reportDraftChangedBeforeSend();
     return { result, draftReady: draftStatus === "ready", sameRoute };
-  };
+  }
   const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
     const refresh =
       args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
